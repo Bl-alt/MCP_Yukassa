@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Экран бариста</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .line-off { text-decoration: line-through; color: var(--muted); }
+  .refund-panel { margin-top: 8px; padding: 8px 10px; background: var(--soft); border-radius: 6px; }
+  .refund-panel label { display: block; margin: 4px 0; }
+  .card-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .order-card li button.link { font-size: 13px; margin-left: 6px; }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .panel summary { cursor: pointer; font-weight: 600; font-size: 17px; }
+  .builder { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .builder select, .builder input[type=number] { max-width: 100%; }
+  .pay-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--soft);
+    border: 1px solid var(--line); margin-left: 6px; font-weight: 400; }
+  .qr-box { text-align: center; margin-top: 10px; }
+  .qr-box img { width: 200px; max-width: 100%; background: #fff; border-radius: 8px; }
+  .shift-grid { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 8px 0; }
+  .shift-grid .num { text-align: right; }
+  .shift-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .shift-form label { display: inline-flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<main class="wide">
+  <h1>Экран бариста</h1>
+  <p class="muted small"><a href="/">Меню для клиента</a> · <a href="/owner">Помощник владельца</a> · обновляется каждые 3 секунды</p>
+  <div class="error" id="error"></div>
+  <div class="cols">
+    <section>
+      <details class="panel" id="counter">
+        <summary>Продажа на кассе</summary>
+        <p class="muted small">Клиент заказывает у стойки. Соберите заказ и выберите оплату: QR-код ЮKassa — заказ сразу связан с платежом; наличные или терминал — отметка о продаже, продукты спишутся со склада.</p>
+        <div class="builder" id="builder">Загрузка меню…</div>
+        <div id="counter-cart"></div>
+        <div class="pay-buttons">
+          <button class="primary" id="pay-qr">QR ЮKassa</button>
+          <button id="pay-cash">Наличные</button>
+          <button id="pay-terminal">Карта на терминале</button>
+          <button class="link" id="counter-clear">Очистить</button>
+        </div>
+        <div id="counter-result"></div>
+      </details>
+      <h2>Готовить</h2>
+      <div id="paid"></div>
+      <div id="refund-box" hidden>
+        <h2 class="warn">Нужен возврат</h2>
+        <div id="refund"></div>
+      </div>
+      <h2>Ждут оплаты</h2>
+      <div id="awaiting"></div>
+    </section>
+    <section>
+      <details class="panel" id="shift">
+        <summary>Смена</summary>
+        <div id="shift-summary" class="small"></div>
+        <form class="shift-form" id="shift-form">
+          <label>Наличные в кассе <input type="number" id="cash-counted" min="0" placeholder="₽, без размена"></label>
+          <label>Итог по терминалу <input type="number" id="terminal-reported" min="0" placeholder="₽, из отчёта"></label>
+          <button type="submit">Закрыть смену</button>
+        </form>
+        <div id="shift-result"></div>
+      </details>
+      <h2>Склад</h2>
+      <p class="muted small">«Закончилось» обнуляет остаток. Позиции с этим продуктом сразу пропадут из меню.</p>
+      <table>
+        <thead><tr><th>Продукт</th><th class="num">Доступно</th><th></th></tr></thead>
+        <tbody id="stock"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<script src="/static/common.js"></script>
+<script>
+let busy = false;
+let threshold = null;
+// открытая панель возврата: {orderId, lines: [номера] | null, restock, approved}
+// хранится отдельно от разметки, чтобы автообновление её не сбрасывало
+let refundDraft = null;
+
+const remainingQty = (c) => c.line.qty - c.refunded_qty;
+const unitPrice = (c) => c.price / c.line.qty;
+
+function refundAmount(order, lines) {
+  return order.cart.reduce((sum, c, i) =>
+    (lines === null || lines.includes(i)) ? sum + unitPrice(c) * remainingQty(c) : sum, 0);
+}
+
+function refundPanel(o) {
+  const d = refundDraft;
+  const amount = refundAmount(o, d.lines);
+  const what = d.lines === null
+    ? "весь заказ"
+    : d.lines.map((i) => `«${o.cart[i].description}»`).join(", ");
+  const needsOwner = threshold != null && amount > threshold;
+  const canRestock = o.status === "paid";  // в refund_needed продукты не списывали
+  const offline = o.payment_method === "cash" || o.payment_method === "terminal";
+  const radio = (value, text) => el("label", {},
+    el("input", {
+      type: "radio", name: `restock-${o.id}`, checked: d.restock === value,
+      onchange: () => { d.restock = value; },
+    }), " ", text);
+  return el("div", { class: "refund-panel" },
+    el("div", {}, el("strong", {}, `Вернуть ${rub(amount)}`), ` за ${what}`),
+    offline ? el("div", { class: "warn small" }, o.payment_method === "cash"
+      ? "Продажа за наличные: отдайте деньги клиенту из кассы."
+      : "Продажа по терминалу: сделайте возврат на терминале.") : null,
+    canRestock ? [
+      radio(true, "Ещё не готовили — вернуть продукты на склад"),
+      radio(false, "Уже приготовили — продукты списать"),
+    ] : null,
+    needsOwner ? el("label", {},
+      el("input", { type: "checkbox", checked: d.approved, onchange: (e) => { d.approved = e.target.checked; } }),
+      ` Владелец согласовал (возврат больше ${rub(threshold)})`) : null,
+    el("div", { class: "card-actions" },
+      el("button", {
+        class: "primary",
+        onclick: async () => {
+          if (needsOwner && !d.approved) {
+            document.getElementById("error").textContent = "Нужно согласие владельца";
+            return;
+          }
+          const draft = refundDraft;
+          refundDraft = null;
+          await act(`/api/orders/${o.id}/refund`, {
+            lines: draft.lines,
+            restock: canRestock && draft.restock,
+            reason: draft.lines === null ? "бариста отменил заказ" : "бариста убрал позицию",
+            owner_approved: draft.approved,
+          });
+        },
+      }, "Вернуть деньги"),
+      el("button", { onclick: () => { refundDraft = null; render(); } }, "Назад")));
+}
+
+function cancelPanel(o) {
+  return el("div", { class: "refund-panel" },
+    el("div", {}, el("strong", {}, "Отменить неоплаченный заказ?")),
+    el("div", { class: "muted small" },
+      "Деньги не списывались. Если клиент всё-таки оплатит по старой ссылке, деньги вернутся автоматически."),
+    el("div", { class: "card-actions" },
+      el("button", {
+        class: "primary",
+        onclick: async () => {
+          refundDraft = null;
+          await act(`/api/orders/${o.id}/cancel`);
+        },
+      }, "Отменить заказ"),
+      el("button", { onclick: () => { refundDraft = null; render(); } }, "Назад")));
+}
+
+const SOURCE = { kiosk: "киоск", site: "сайт", counter: "у стойки" };
+
+function orderBadge(o) {
+  const parts = [];
+  if (o.source) parts.push(SOURCE[o.source] || o.source);
+  if (o.payment_method && o.payment_method !== "yookassa") parts.push(o.payment_method_name);
+  else if (o.source === "counter") parts.push("QR ЮKassa");
+  return parts.length ? el("span", { class: "badge" }, parts.join(" · ")) : null;
+}
+
+function orderCard(o, kind) {
+  if (kind === "awaiting") {
+    const open = refundDraft && refundDraft.orderId === o.id;
+    const age = Math.round((Date.now() / 1000 - o.created_at) / 60);
+    return el("div", { class: "order-card" },
+      el("div", { class: "item-head" },
+        el("strong", {}, `№ ${o.id}`, orderBadge(o)),
+        el("span", { class: "muted small" }, `${age} мин назад · ${rub(o.total)}`)),
+      el("ul", {}, o.cart.map((c) => el("li", {}, c.description))),
+      open ? cancelPanel(o) : el("div", { class: "card-actions" },
+        el("button", { onclick: () => { refundDraft = { orderId: o.id, kind: "cancel" }; render(); } }, "Отменить")));
+  }
+  const age = Math.round((Date.now() / 1000 - (o.paid_at || o.created_at)) / 60);
+  const refundable = kind === "paid" || kind === "refund";
+  const open = refundDraft && refundDraft.orderId === o.id;
+  const openRefund = (lines) => {
+    refundDraft = { orderId: o.id, lines, restock: true, approved: false };
+    render();
+  };
+  const activeLines = o.cart.filter((c) => remainingQty(c) > 0).length;
+  return el("div", { class: "order-card" },
+    el("div", { class: "item-head" },
+      el("strong", {}, `№ ${o.id}`, orderBadge(o)),
+      el("span", { class: "muted small" },
+        `${age} мин назад · ${rub(o.total)}`,
+        o.refunded_amount ? ` · возвращено ${rub(o.refunded_amount)}` : "")),
+    el("ul", {}, o.cart.map((c, i) => {
+      const left = remainingQty(c);
+      return el("li", { class: left > 0 ? "" : "line-off" },
+        c.description,
+        c.refunded_qty && left > 0 ? el("span", { class: "muted small" }, ` (возвращено ${c.refunded_qty})`) : null,
+        refundable && !open && left > 0 && activeLines > 1
+          ? el("button", { class: "link", onclick: () => openRefund([i]) }, "убрать") : null);
+    })),
+    o.note ? el("div", { class: "muted small" }, o.note) : null,
+    open ? refundPanel(o) : refundable ? el("div", { class: "card-actions" },
+      kind === "paid" ? el("button", { class: "primary", onclick: () => act(`/api/orders/${o.id}/ready`) }, "Готово") : null,
+      el("button", { onclick: () => openRefund(null) }, kind === "refund" ? "Вернуть деньги" : "Отменить заказ")) : null);
+}
+
+function stockRow(s) {
+  const input = el("input", { type: "number", min: "1", placeholder: s.unit });
+  return el("tr", {},
+    el("td", {}, s.name, s.low ? el("span", { class: "warn small" }, " · мало") : null),
+    el("td", { class: "num" + (s.available <= 0 ? " warn" : "") },
+      `${s.available} ${s.unit}`, s.reserved ? el("div", { class: "muted small" }, `резерв ${s.reserved}`) : null),
+    el("td", { class: "num" },
+      el("button", { disabled: s.qty <= 0, onclick: () => act(`/api/stock/${s.ingredient}/out`) }, "Закончилось"), " ",
+      input, " ",
+      el("button", {
+        onclick: () => {
+          const qty = Number(input.value);
+          if (qty > 0) act(`/api/stock/${s.ingredient}/restock`, { qty });
+        },
+      }, "Приход")));
+}
+
+async function act(path, body = {}) {
+  busy = true;
+  try {
+    await api(path, body);
+    document.getElementById("error").textContent = "";
+  } catch (e) {
+    document.getElementById("error").textContent = e.message;
+  }
+  busy = false;
+  load();
+}
+
+let data = null;
+
+function render() {
+  if (!data) return;
+  const list = (items, kind, empty) => items.length ? items.map((o) => orderCard(o, kind)) : [el("p", { class: "muted" }, empty)];
+  document.getElementById("paid").replaceChildren(...list(data.paid, "paid", "Пока пусто"));
+  document.getElementById("refund-box").hidden = data.refund_needed.length === 0;
+  document.getElementById("refund").replaceChildren(...list(data.refund_needed, "refund", ""));
+  document.getElementById("awaiting").replaceChildren(...list(data.awaiting, "awaiting", "Нет"));
+  const stock = [...data.stock].sort((a, b) => (b.low - a.low) || a.name.localeCompare(b.name, "ru"));
+  document.getElementById("stock").replaceChildren(...stock.map(stockRow));
+}
+
+// ---------- продажа на кассе ----------
+
+let menuItems = [];          // позиции меню с наличием
+let counterCart = [];        // позиции, которые собирает бариста
+let counterOrderTimer = null;
+
+async function loadCounterMenu() {
+  const m = await api("/api/menu");
+  menuItems = m.categories.flatMap((c) => c.items.map((i) => ({ ...i, category: c.title })));
+  renderBuilder();
+}
+
+function renderBuilder() {
+  const box = document.getElementById("builder");
+  const available = menuItems.filter((i) => i.available);
+  const itemSel = el("select", { id: "b-item" },
+    ...[...new Set(available.map((i) => i.category))].map((cat) =>
+      el("optgroup", { label: cat }, available.filter((i) => i.category === cat).map((i) =>
+        el("option", { value: i.id }, i.name)))));
+  const extra = el("span", { class: "builder" });
+  const qty = el("input", { type: "number", id: "b-qty", min: "1", max: "20", value: "1", style: "width:64px" });
+  const drawOptions = () => {
+    const item = menuItems.find((i) => i.id === itemSel.value);
+    const controls = [];
+    if (item.sizes.length > 1) {
+      controls.push(el("select", { id: "b-size" }, item.sizes.map((s) =>
+        el("option", { value: s.id, disabled: !s.available, selected: s.id === "M" && s.available },
+          `${s.id} — ${rub(s.price)}`))));
+    }
+    if (item.variants.length) {
+      controls.push(el("select", { id: "b-variant" }, item.variants.map((v) =>
+        el("option", { value: v.name, disabled: !v.available }, v.name))));
+    }
+    const milk = item.modifiers.find((m) => m.id === "milk");
+    if (milk) {
+      controls.push(el("select", { id: "b-milk" }, milk.options.map((o) =>
+        el("option", { value: o.id, disabled: !o.available, selected: o.id === milk.default },
+          `${o.name}${o.price ? " +" + o.price + " ₽" : ""}`))));
+    }
+    extra.replaceChildren(...controls);
+  };
+  itemSel.addEventListener("change", drawOptions);
+  box.replaceChildren(itemSel, extra, qty, el("button", { type: "button", onclick: addCounterLine }, "Добавить"));
+  if (available.length) drawOptions();
+}
+
+function addCounterLine() {
+  const item = menuItems.find((i) => i.id === document.getElementById("b-item").value);
+  const line = { item: item.id, size: null, variant: null, modifiers: {}, qty: Math.max(1, Number(document.getElementById("b-qty").value) || 1) };
+  const size = document.getElementById("b-size");
+  if (size) line.size = size.value; else if (item.sizes.length === 1) line.size = item.sizes[0].id;
+  const variant = document.getElementById("b-variant");
+  if (variant) line.variant = variant.value;
+  const milk = document.getElementById("b-milk");
+  const milkMod = item.modifiers.find((m) => m.id === "milk");
+  if (milk && milkMod && milk.value !== milkMod.default) line.modifiers.milk = milk.value;
+  counterCart.push(line);
+  renderCounterCart();
+}
+
+async function renderCounterCart() {
+  const box = document.getElementById("counter-cart");
+  if (!counterCart.length) { box.replaceChildren(); return; }
+  try {
+    const q = await api("/api/quote", { cart: counterCart });
+    const problems = Object.fromEntries(q.problems.map((p) => [p.index, p]));
+    box.replaceChildren(
+      ...q.lines.map((l, i) => el("div", { class: "cart-line" },
+        el("span", {}, l.description, problems[i] ? el("span", { class: "warn small" }, ` — нет: ${problems[i].missing.join(", ")}`) : null),
+        el("span", {}, rub(l.price), " ",
+          el("button", { class: "link", onclick: () => { counterCart.splice(i, 1); renderCounterCart(); } }, "убрать")))),
+      el("div", { class: "cart-total" }, el("strong", {}, `Итого: ${rub(q.total)}`)));
+  } catch (e) {
+    box.replaceChildren(el("div", { class: "error" }, e.message));
+  }
+}
+
+function counterResult(...children) {
+  document.getElementById("counter-result").replaceChildren(...children);
+}
+
+// пока продажа оформляется, кнопки заблокированы: повторное нажатие создало бы второй заказ
+let selling = false;
+function setSelling(on, text) {
+  selling = on;
+  for (const id of ["pay-qr", "pay-cash", "pay-terminal"]) document.getElementById(id).disabled = on;
+  if (on) counterResult(el("p", { class: "muted" }, text));
+}
+
+async function sellOffline(method) {
+  if (selling) return;
+  if (!counterCart.length) return counterResult(el("div", { class: "error" }, "Добавьте позиции"));
+  setSelling(true, "Оформляем продажу…");
+  try {
+    const o = await api("/api/orders/offline", { cart: counterCart, method });
+    counterCart = [];
+    renderCounterCart();
+    counterResult(el("p", { class: "ok" }, `Продано: заказ № ${o.id}, ${o.payment_method_name}, ${rub(o.total)}. Заказ в очереди «Готовить».`));
+    load();
+  } catch (e) {
+    counterResult(el("div", { class: "error" }, e.message));
+  }
+  setSelling(false);
+}
+
+async function sellQr() {
+  if (selling) return;
+  if (!counterCart.length) return counterResult(el("div", { class: "error" }, "Добавьте позиции"));
+  setSelling(true, "Создаём платёж в ЮKassa через MCP… При медленной связи это может занять до 20 секунд.");
+  try {
+    const o = await api("/api/orders", { cart: counterCart, source: "counter" });
+    counterCart = [];
+    renderCounterCart();
+    counterResult(el("div", { class: "qr-box" },
+      el("div", {}, el("strong", {}, `К оплате ${rub(o.total)}`), ` · заказ № ${o.id}`),
+      el("p", { class: "small muted" }, "Покажите клиенту QR-код: оплата через ЮKassa"),
+      el("img", { src: `/api/orders/${o.id}/qr`, alt: "QR-код для оплаты" }),
+      el("p", { class: "small", id: "qr-status" }, "Ждём оплату…")));
+    clearInterval(counterOrderTimer);
+    counterOrderTimer = setInterval(async () => {
+      try {
+        const s = await api(`/api/orders/${o.id}`);
+        if (s.status === "paid") {
+          clearInterval(counterOrderTimer);
+          counterResult(el("p", { class: "ok" }, `Оплачено: заказ № ${o.id}, ${rub(o.total)}. Заказ в очереди «Готовить».`));
+          load();
+        } else if (s.status === "cancelled") {
+          clearInterval(counterOrderTimer);
+          counterResult(el("p", { class: "warn" }, `Заказ № ${o.id} отменён: ${s.cancel_reason || "не оплачен"}`));
+        }
+      } catch (e) { /* попробуем ещё раз */ }
+    }, 2000);
+  } catch (e) {
+    counterResult(el("div", { class: "error" }, e.message));
+  }
+  setSelling(false);
+}
+
+document.getElementById("pay-qr").addEventListener("click", sellQr);
+document.getElementById("pay-cash").addEventListener("click", () => sellOffline("cash"));
+document.getElementById("pay-terminal").addEventListener("click", () => sellOffline("terminal"));
+document.getElementById("counter-clear").addEventListener("click", () => { counterCart = []; renderCounterCart(); counterResult(); });
+
+// ---------- смена ----------
+
+function renderShift(s) {
+  // начало смены сдвинуто на микросекунду назад (граница периода), для показа округляем вверх
+  const since = new Date(Math.ceil(s.opened_at) * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const rows = Object.values(s.methods).map((m) => [
+    el("span", {}, `${m.name}: ${m.orders} зак.`, m.refunds ? el("span", { class: "muted" }, ` (возвраты ${rub(m.refunds)})`) : null),
+    el("span", { class: "num" }, rub(m.expected)),
+  ]).flat();
+  document.getElementById("shift-summary").replaceChildren(
+    el("div", { class: "muted" }, `Смена с ${since}. Должно быть:`),
+    el("div", { class: "shift-grid" }, ...rows, el("strong", {}, "Всего"), el("strong", { class: "num" }, rub(s.total))));
+}
+
+document.getElementById("shift-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const cash = document.getElementById("cash-counted").value;
+  const term = document.getElementById("terminal-reported").value;
+  if (cash === "" || term === "") {
+    document.getElementById("shift-result").replaceChildren(el("div", { class: "error" }, "Введите обе суммы (0, если не было)"));
+    return;
+  }
+  try {
+    const r = await api("/api/shift/close", { cash_counted: Number(cash), terminal_reported: Number(term) });
+    const diff = (d) => d === 0 ? "сходится" : d < 0 ? `недостача ${rub(-d)}` : `излишек ${rub(d)}`;
+    document.getElementById("shift-result").replaceChildren(el("div", { class: r.ok ? "ok" : "warn" },
+      el("p", {}, el("strong", {}, r.ok ? "Смена закрыта, всё сходится" : "Смена закрыта, есть расхождения")),
+      el("p", {}, `Наличные: ожидалось ${rub(r.cash_expected)}, в кассе ${rub(r.cash_counted)} — ${diff(r.cash_diff)}`),
+      el("p", {}, `Терминал: ожидалось ${rub(r.terminal_expected)}, по отчёту ${rub(r.terminal_reported)} — ${diff(r.terminal_diff)}`),
+      el("p", { class: "muted small" }, `ЮKassa за смену: ${rub(r.yookassa_sum)}. Излишек обычно значит, что продажу забыли внести; недостача — что забыли внести возврат или ошиблись со сдачей.`)));
+    document.getElementById("cash-counted").value = "";
+    document.getElementById("terminal-reported").value = "";
+    load();
+  } catch (e) {
+    document.getElementById("shift-result").replaceChildren(el("div", { class: "error" }, e.message));
+  }
+});
+
+async function load() {
+  if (busy) return;
+  // не перерисовываем, пока бариста вводит количество прихода
+  if (document.activeElement && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") return;
+  api("/api/shift").then(renderShift).catch(() => {});
+  data = await api("/api/barista");
+  threshold = data.refund_threshold;
+  const ids = new Set([...data.paid, ...data.refund_needed, ...data.awaiting].map((o) => o.id));
+  if (refundDraft && !ids.has(refundDraft.orderId)) refundDraft = null;  // заказ уже закрыт
+  render();
+}
+
+load().catch((e) => { document.getElementById("error").textContent = e.message; });
+loadCounterMenu().catch((e) => { document.getElementById("builder").textContent = e.message; });
+setInterval(() => load().catch(() => {}), 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Голосовой заказ</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  main.kiosk { max-width: 1000px; padding-bottom: 32px; }
+  .kiosk-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 800px) { .kiosk-grid { grid-template-columns: 1fr; } }
+  .chat { border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-height: 300px; max-height: 55vh; overflow-y: auto; }
+  .msg { margin: 8px 0; max-width: 85%; }
+  .msg .bubble { display: inline-block; padding: 8px 12px; border-radius: 12px; background: var(--soft); white-space: pre-wrap; }
+  .msg.client { margin-left: auto; text-align: right; }
+  .msg.client .bubble { background: var(--accent); color: var(--bg); }
+  .msg.error .bubble { color: var(--warn); }
+  .msg .ai { font-size: 12px; color: var(--muted); margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .talk { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  .mic { width: 72px; height: 72px; border-radius: 50%; font-size: 28px; padding: 0; flex: none; }
+  .mic.listening { background: var(--warn); border-color: var(--warn); color: var(--bg); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { transform: scale(1.06); } }
+  @media (prefers-reduced-motion: reduce) { .mic.listening { animation: none; } }
+  .talk form { display: flex; gap: 8px; flex: 1; min-width: 220px; }
+  .talk input[type=text] { flex: 1; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .options { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .panel + .panel { margin-top: 14px; }
+  .qr { text-align: center; }
+  .qr img { width: 240px; max-width: 100%; height: auto; background: #fff; border-radius: 8px; }
+  .big { font-size: 22px; font-weight: 600; }
+</style>
+</head>
+<body>
+<main class="kiosk">
+  <div class="item-head">
+    <h1 id="cafe">Голосовой заказ</h1>
+    <span class="small" style="align-self:center">
+      <a href="/">Меню</a> · <a href="/barista">Экран бариста</a>
+    </span>
+  </div>
+  <p class="muted small" id="hint">Нажмите на микрофон и скажите, что хотите заказать. Можно написать текстом.</p>
+
+  <div class="kiosk-grid">
+    <section>
+      <div class="chat" id="chat" aria-live="polite"></div>
+      <div class="talk">
+        <button class="mic primary" id="mic" title="Говорить" aria-label="Говорить">🎤</button>
+        <form id="form">
+          <input type="text" id="text" placeholder="Например: большой латте на овсяном и медовик" autocomplete="off">
+          <button type="submit" id="send">Отправить</button>
+        </form>
+      </div>
+      <div class="options small">
+        <label><input type="checkbox" id="sound" checked> Озвучивать ответы</label>
+        <label><input type="checkbox" id="handsfree"> Слушать сразу после ответа</label>
+        <label><input type="checkbox" id="showai" checked> Показывать действия ИИ</label>
+        <button class="link" id="restart">Начать заново</button>
+      </div>
+    </section>
+
+    <section>
+      <div class="panel">
+        <h2 style="margin-top:0">Корзина</h2>
+        <div id="cart"><p class="muted">Пока пусто</p></div>
+      </div>
+      <div class="panel qr" id="order" hidden></div>
+      <p class="muted small" id="model"></p>
+    </section>
+  </div>
+</main>
+
+<script src="/static/common.js"></script>
+<script>
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const $ = (id) => document.getElementById(id);
+let sessionId = null;
+let busy = false;
+let recognition = null;
+let listening = false;
+let orderTimer = null;
+let resetTimer = null;
+let lastStatus = null;
+
+// ---------- озвучка ----------
+
+let ruVoice = null;
+function pickVoice() {
+  const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+  ruVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("ru")) || null;
+}
+if (window.speechSynthesis) {
+  pickVoice();
+  speechSynthesis.onvoiceschanged = pickVoice;
+}
+
+function speak(text, then) {
+  if (!$("sound").checked || !window.speechSynthesis || !text) { if (then) then(); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text.replace(/₽/g, " рублей"));
+  u.lang = "ru-RU";
+  if (ruVoice) u.voice = ruVoice;
+  u.rate = 1.05;
+  u.onend = () => { if (then) then(); };
+  u.onerror = () => { if (then) then(); };
+  speechSynthesis.speak(u);
+}
+
+// ---------- диалог ----------
+
+function addMsg(kind, text, steps) {
+  const node = el("div", { class: `msg ${kind}` }, el("span", { class: "bubble" }, text));
+  if (steps && steps.length && $("showai").checked) {
+    for (const st of steps) {
+      node.append(el("div", { class: "ai" },
+        `ИИ → ${st.tool}(${JSON.stringify(st.args)})` + (st.via ? ` → ${st.via}` : "")));
+    }
+  }
+  $("chat").append(node);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return node;
+}
+
+async function send(text) {
+  text = (text || "").trim();
+  if (!text || busy) return;
+  busy = true;
+  setControls();
+  addMsg("client", text);
+  const thinking = addMsg("cashier", "…");
+  try {
+    const data = await api("/api/kiosk/message", { session_id: sessionId, text });
+    sessionId = data.session_id;
+    thinking.remove();
+    addMsg("cashier", data.reply, data.steps);
+    render(data);
+    const keepListening = $("handsfree").checked && !data.order;
+    speak(data.reply, () => { if (keepListening) startListening(); });
+  } catch (e) {
+    thinking.remove();
+    addMsg("error", e.status === 503 ? "Кассир сейчас не отвечает. Попробуйте ещё раз или обратитесь к бариста." : e.message);
+  }
+  busy = false;
+  setControls();
+}
+
+function render(state) {
+  $("model").textContent = state.model ? `Модель: ${state.model}` : "";
+  const cart = state.cart;
+  if (!cart || !cart.lines.length) {
+    $("cart").replaceChildren(el("p", { class: "muted" }, "Пока пусто"));
+  } else {
+    $("cart").replaceChildren(
+      ...cart.lines.map((l) => el("div", { class: "cart-line" }, el("span", {}, l.description), el("span", {}, rub(l.price)))),
+      el("div", { class: "cart-total" }, el("strong", {}, `Итого: ${rub(cart.total)}`)));
+  }
+  if (state.order) showOrder(state.order);
+}
+
+// ---------- оплата ----------
+
+function showOrder(order) {
+  const box = $("order");
+  box.hidden = false;
+  if (order.status === lastStatus) return;
+  lastStatus = order.status;
+  if (order.status === "awaiting_payment") {
+    box.replaceChildren(
+      el("div", { class: "big" }, `К оплате ${rub(order.total)}`),
+      el("p", { class: "small muted" }, "Наведите камеру телефона на QR-код"),
+      el("img", { src: `${order.qr_url}?t=${Date.now()}`, alt: "QR-код для оплаты" }),
+      el("p", { class: "small" }, el("a", { href: order.payment_url, target: "_blank", rel: "noopener" }, "Оплатить на этом устройстве")),
+      el("p", { class: "small muted" }, `Заказ № ${order.id}`));
+    if (!orderTimer) orderTimer = setInterval(pollOrder, 2000);
+  } else if (order.status === "paid" || order.status === "ready") {
+    box.replaceChildren(
+      el("div", { class: "big ok" }, "Оплачено!"),
+      el("p", {}, `Заказ № ${order.id} готовим. Заберите у бариста.`));
+    stopOrderPolling();
+    speak(`Оплата прошла. Заказ готовим, заберите у бариста.`);
+    resetTimer = setTimeout(newCustomer, 12000);
+  } else {
+    box.replaceChildren(
+      el("div", { class: "big warn" }, STATUS[order.status] || order.status),
+      el("p", { class: "small muted" }, "Можно начать новый заказ"));
+    stopOrderPolling();
+    resetTimer = setTimeout(newCustomer, 8000);
+  }
+  setControls();
+}
+
+async function pollOrder() {
+  if (!sessionId) return;
+  try {
+    render(await api(`/api/kiosk/state?session_id=${encodeURIComponent(sessionId)}`));
+  } catch (e) { /* сеть моргнула — попробуем ещё раз */ }
+}
+
+function stopOrderPolling() {
+  clearInterval(orderTimer);
+  orderTimer = null;
+}
+
+// ---------- голос ----------
+
+// Слушаем непрерывно: короткие паузы («два латте… нет, один») не обрывают фразу.
+// Заканчиваем, когда гость молчит SILENCE_MS после речи, или по кнопке.
+const SILENCE_MS = 2000;     // тишина после речи → фраза закончена
+const NO_SPEECH_MS = 8000;   // так и не заговорил → перестаём слушать
+let silenceTimer = null;
+
+function startListening() {
+  if (!SR || listening || busy || lastStatus) return;
+  if (window.speechSynthesis) speechSynthesis.cancel();  // не слушаем самих себя
+  recognition = new SR();
+  recognition.lang = "ru-RU";
+  recognition.interimResults = true;
+  recognition.continuous = true;
+  let finalText = "";
+  let interimText = "";
+  const waitSilence = (ms) => {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(stopListening, ms);
+  };
+  recognition.onresult = (ev) => {
+    interimText = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) finalText += (finalText ? " " : "") + r[0].transcript.trim();
+      else interimText += r[0].transcript;
+    }
+    $("text").value = (finalText + " " + interimText).trim();
+    waitSilence(SILENCE_MS);
+  };
+  recognition.onerror = (ev) => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+      addMsg("error", "Нет доступа к микрофону. Разрешите его в настройках браузера или напишите текстом.");
+    } else if (ev.error === "network") {
+      addMsg("error", "Распознавание речи недоступно без интернета. Напишите текстом.");
+    } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
+      addMsg("error", `Не получилось распознать речь (${ev.error}).`);
+    }
+  };
+  recognition.onend = () => {
+    clearTimeout(silenceTimer);
+    listening = false;
+    setControls();
+    // остановили посреди слова — берём и недоговорённый кусок
+    const text = (finalText + " " + interimText).trim();
+    if (text) { $("text").value = ""; send(text); }
+  };
+  listening = true;
+  setControls();
+  recognition.start();
+  waitSilence(NO_SPEECH_MS);
+}
+
+function stopListening() {
+  clearTimeout(silenceTimer);
+  if (recognition) recognition.stop();
+}
+
+function setControls() {
+  const mic = $("mic");
+  mic.classList.toggle("listening", listening);
+  mic.disabled = busy || !!lastStatus;
+  mic.title = listening ? "Остановить" : "Говорить";
+  $("send").disabled = busy || !!lastStatus;
+  $("text").disabled = !!lastStatus;
+}
+
+// ---------- новый клиент ----------
+
+async function newCustomer() {
+  clearTimeout(resetTimer);
+  stopOrderPolling();
+  stopListening();
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  const old = sessionId;
+  sessionId = null;
+  lastStatus = null;
+  $("chat").replaceChildren();
+  $("order").hidden = true;
+  $("cart").replaceChildren(el("p", { class: "muted" }, "Пока пусто"));
+  let greeting = "Здравствуйте! Что будете заказывать?";
+  try { greeting = (await api("/api/kiosk/reset", { session_id: old })).greeting; } catch (e) {}
+  addMsg("cashier", greeting);
+  setControls();
+}
+
+$("mic").addEventListener("click", () => (listening ? stopListening() : startListening()));
+$("form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const text = $("text").value;
+  $("text").value = "";
+  send(text);
+});
+$("restart").addEventListener("click", newCustomer);
+
+if (!SR) {
+  $("mic").hidden = true;
+  $("hint").textContent = "Голосовой ввод работает в Google Chrome. Здесь можно заказать текстом.";
+}
+api("/api/menu").then((m) => { if (m.cafe) $("cafe").textContent = m.cafe; }).catch(() => {});
+newCustomer();
+</script>
+</body>
+</html>

@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заказ кофе</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <div class="item-head">
+    <h1 id="cafe">Меню</h1>
+    <span class="small" style="align-self:center"><a href="/kiosk">🎤 Голосовой заказ</a> · <a href="/barista">Экран бариста →</a></span>
+  </div>
+  <p class="muted small" id="mode"></p>
+  <div id="menu">Загрузка…</div>
+</main>
+
+<div class="cart" id="cart" hidden>
+  <div class="cart-inner">
+    <div id="cart-lines"></div>
+    <div class="cart-total">
+      <strong id="cart-sum"></strong>
+      <span>
+        <button class="link" id="clear">Очистить</button>
+        <button class="primary" id="checkout">Оформить и оплатить</button>
+      </span>
+    </div>
+    <div class="error" id="cart-error"></div>
+  </div>
+</div>
+
+<script src="/static/common.js"></script>
+<script>
+let cart = [];
+try { cart = JSON.parse(localStorage.getItem("cart") || "[]"); } catch (e) { cart = []; }
+const saveCart = () => { try { localStorage.setItem("cart", JSON.stringify(cart)); } catch (e) {} };
+const sameLine = (a, b) =>
+  JSON.stringify([a.item, a.size, a.variant, a.modifiers]) === JSON.stringify([b.item, b.size, b.variant, b.modifiers]);
+
+function addLine(line) {
+  const found = cart.find((l) => sameLine(l, line));
+  if (found) found.qty += line.qty; else cart.push(line);
+  saveCart();
+  renderCart();
+}
+
+// ---------- меню ----------
+
+function itemPrice(item) {
+  if (item.price != null) return rub(item.price);
+  const prices = [...item.sizes.map((s) => s.price), ...item.variants.map((v) => v.price)].filter((p) => p != null);
+  return prices.length ? `от ${rub(Math.min(...prices))}` : "";
+}
+
+function renderItem(item) {
+  const box = el("div", { class: "item" + (item.available ? "" : " off") },
+    el("div", { class: "item-head" },
+      el("span", {}, el("span", { class: "item-name" }, item.name),
+        item.note ? el("span", { class: "muted small" }, ` · ${item.note}`) : null),
+      el("span", {}, itemPrice(item))));
+  if (!item.available) {
+    box.append(el("div", { class: "warn small" }, "Нет в наличии"));
+    return box;
+  }
+
+  const controls = el("div", { class: "controls" });
+  const read = [];  // функции, собирающие выбор в позицию заказа
+
+  if (item.sizes.length > 1) {
+    const sel = el("select", {}, item.sizes.map((s) =>
+      el("option", { value: s.id, disabled: !s.available },
+        `${s.id}${s.volume_ml ? ` ${s.volume_ml} мл` : ""} — ${rub(s.price)}${s.available ? "" : " (нет)"}`)));
+    const firstOk = item.sizes.find((s) => s.available);
+    if (firstOk) sel.value = item.sizes.some((s) => s.id === "M" && s.available) ? "M" : firstOk.id;
+    controls.append(sel);
+    read.push((line) => { line.size = sel.value; });
+  }
+
+  if (item.variants.length) {
+    const sel = el("select", {}, item.variants.map((v) =>
+      el("option", { value: v.name, disabled: !v.available },
+        `${v.name}${v.price != null ? ` — ${rub(v.price)}` : ""}${v.available ? "" : " (нет)"}`)));
+    const firstOk = item.variants.find((v) => v.available);
+    if (firstOk) sel.value = firstOk.name;
+    controls.append(sel);
+    read.push((line) => { line.variant = sel.value; });
+  }
+
+  for (const m of item.modifiers) {
+    const extra = (p) => (p ? ` +${p} ₽` : "");
+    if (m.type === "slot" || m.type === "choice") {
+      const sel = el("select", { title: m.title },
+        m.type === "choice" ? el("option", { value: "" }, `${m.title}: —`) : null,
+        m.options.map((o) => el("option", { value: o.id, disabled: !o.available },
+          `${m.type === "slot" ? m.title + ": " : ""}${o.name}${extra(o.price)}${o.available ? "" : " (нет)"}`)));
+      if (m.default) sel.value = m.default;
+      controls.append(sel);
+      read.push((line) => {
+        if (sel.value && sel.value !== m.default) line.modifiers[m.id] = sel.value;
+      });
+    } else if (m.type === "multi") {
+      const boxes = m.options.map((o) => {
+        const cb = el("input", { type: "checkbox", value: o.id, disabled: !o.available });
+        cb.addEventListener("change", () => {
+          const checked = boxes.filter((b) => b.checked);
+          if (m.max && checked.length > m.max) cb.checked = false;
+        });
+        return cb;
+      });
+      const wrap = el("details", {}, el("summary", { class: "small" }, `${m.title} (до ${m.max})`),
+        el("div", { class: "controls" }, m.options.map((o, i) =>
+          el("label", { class: "small" }, boxes[i], `${o.name}${extra(o.price)}${o.available ? "" : " (нет)"}`))));
+      controls.append(wrap);
+      read.push((line) => {
+        const picked = boxes.filter((b) => b.checked).map((b) => b.value);
+        if (picked.length) line.modifiers[m.id] = picked;
+      });
+    } else if (m.type === "toggle") {
+      const cb = el("input", { type: "checkbox", disabled: !m.available });
+      controls.append(el("label", { class: "small" }, cb, `${m.title}${extra(m.price)}`));
+      read.push((line) => { if (cb.checked) line.modifiers[m.id] = 1; });
+    }
+  }
+
+  controls.append(el("button", {
+    onclick: () => {
+      const line = { item: item.id, size: null, variant: null, modifiers: {}, qty: 1 };
+      if (item.sizes.length === 1) line.size = item.sizes[0].id;
+      read.forEach((f) => f(line));
+      addLine(line);
+    },
+  }, "В корзину"));
+  box.append(controls);
+  return box;
+}
+
+async function loadMenu() {
+  const data = await api("/api/menu");
+  document.getElementById("cafe").textContent = data.cafe || "Меню";
+  document.getElementById("mode").textContent = data.payments === "fake"
+    ? "Тестовый режим: оплата заглушкой, деньги не списываются."
+    : data.payments === "yookassa-mcp"
+      ? "Оплата через тестовый магазин ЮKassa (платёж создаётся через MCP ЮKassa)."
+      : "Оплата через тестовый магазин ЮKassa.";
+  const menu = document.getElementById("menu");
+  menu.replaceChildren(...data.categories.map((c) =>
+    el("section", {}, el("h2", {}, c.title), c.items.map(renderItem))));
+}
+
+// ---------- корзина ----------
+
+async function renderCart() {
+  const box = document.getElementById("cart");
+  const lines = document.getElementById("cart-lines");
+  const errorBox = document.getElementById("cart-error");
+  const checkout = document.getElementById("checkout");
+  box.hidden = cart.length === 0;
+  errorBox.textContent = "";
+  if (!cart.length) return;
+
+  let quote;
+  try {
+    quote = await api("/api/quote", { cart });
+  } catch (e) {
+    errorBox.textContent = e.message;
+    checkout.disabled = true;
+    return;
+  }
+  const problems = Object.fromEntries(quote.problems.map((p) => [p.index, p]));
+  lines.replaceChildren(...quote.lines.map((q, i) => {
+    const row = el("div", {},
+      el("div", { class: "cart-line" },
+        el("span", {}, q.description),
+        el("span", { class: "qty" },
+          el("button", { onclick: () => changeQty(i, -1) }, "−"),
+          cart[i].qty,
+          el("button", { onclick: () => changeQty(i, +1) }, "+"),
+          el("span", { style: "min-width:70px;text-align:right" }, rub(q.price)))));
+    const p = problems[i];
+    if (p) {
+      row.append(el("div", { class: "problem" },
+        `Не хватает: ${p.missing.join(", ")}. `,
+        p.alternatives.length ? "Заменить на: " : "Уберите позицию.",
+        p.alternatives.map((a) => el("button", { onclick: () => replaceLine(i, a.line) }, a.description))));
+    }
+    return row;
+  }));
+  document.getElementById("cart-sum").textContent = `Итого: ${rub(quote.total)}`;
+  checkout.disabled = !quote.ok;
+}
+
+function changeQty(i, delta) {
+  cart[i].qty += delta;
+  if (cart[i].qty < 1) cart.splice(i, 1);
+  saveCart();
+  renderCart();
+}
+
+function replaceLine(i, line) {
+  cart.splice(i, 1);
+  addLine(line);
+}
+
+document.getElementById("clear").addEventListener("click", () => { cart = []; saveCart(); renderCart(); });
+
+document.getElementById("checkout").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const order = await api("/api/orders", { cart });
+    cart = [];
+    saveCart();
+    location.href = order.payment_url;
+  } catch (e) {
+    document.getElementById("cart-error").textContent = e.message;
+    if (e.status === 409) {  // покажет, чего не хватает, и замены; меню обновит наличие
+      await Promise.all([renderCart(), loadMenu()]);
+    }
+    btn.disabled = false;
+  }
+});
+
+loadMenu().catch((e) => { document.getElementById("menu").textContent = e.message; });
+renderCart();
+</script>
+</body>
+</html>

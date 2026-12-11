@@ -1,0 +1,346 @@
+# Меню виртуальной кофейни для демо на хакатоне.
+# Агент читает этот файл: чтобы подключить другую кофейню, достаточно заменить его.
+# Цены в рублях. aliases — как клиенты называют позицию вслух (для распознавания речи).
+
+cafe:
+  id: zerno
+  name: "Кофейня «Зерно»"
+  city: "Москва"
+  timezone: Europe/Moscow       # для отчётов владельца: «сегодня», «вчера», часы пик
+  currency: RUB
+  greeting: "Привет! Это «Зерно». Что будете заказывать?"
+  payment_timeout_min: 5        # не оплачено за 5 минут → заказ отменяется
+  default_size: M               # размер не назван → средний (кассир скажет об этом). Пусто → всегда спрашивать
+
+# ---------- Модификаторы (общие для напитков) ----------
+modifiers:
+  # Как модификатор расходует ингредиенты:
+  #   slot  — в рецепте стоит заглушка (например, "milk"), её заменяет ингредиент выбранной опции;
+  #   portion — каждая выбранная опция добавляет portion единиц своего ingredient;
+  #   adds  — модификатор добавляет фиксированный набор ингредиентов.
+  milk:
+    title: "Молоко"
+    default: cow
+    slot: milk
+    options:
+      cow:     { name: "Обычное",    price: 0,  ingredient: milk_cow,          aliases: ["обычное", "коровье"] }
+      lactose_free: { name: "Безлактозное", price: 40, ingredient: milk_lactose_free, aliases: ["безлактозное"] }
+      oat:     { name: "Овсяное",    price: 60, ingredient: milk_oat,          aliases: ["овсяное", "на овсяном"] }
+      almond:  { name: "Миндальное", price: 70, ingredient: milk_almond,       aliases: ["миндальное"] }
+      coconut: { name: "Кокосовое",  price: 70, ingredient: milk_coconut,      aliases: ["кокосовое"] }
+  syrup:
+    title: "Сироп"
+    max: 2
+    portion: 15                    # мл сиропа на одну порцию
+    options:
+      vanilla:  { name: "Ванильный",       price: 40, ingredient: syrup_vanilla,        aliases: ["ваниль", "ванильный"] }
+      caramel:  { name: "Карамельный",     price: 40, ingredient: syrup_caramel,        aliases: ["карамель", "карамельный"] }
+      salted_caramel: { name: "Солёная карамель", price: 40, ingredient: syrup_salted_caramel, aliases: ["солёная карамель"] }
+      hazelnut: { name: "Лесной орех",     price: 40, ingredient: syrup_hazelnut,       aliases: ["орех", "ореховый", "фундук"] }
+      coconut:  { name: "Кокос",           price: 40, ingredient: syrup_coconut,        aliases: ["кокосовый сироп"] }
+  extra_shot:
+    title: "Доп. шот эспрессо"
+    price: 60
+    adds: { coffee_beans: 9 }
+    aliases: ["покрепче", "двойной шот", "ещё шот"]
+  sugar:
+    title: "Сахар"
+    options: ["без сахара", "1 ложка", "2 ложки"]
+    price: 0
+
+# ---------- Размеры ----------
+sizes:
+  S: { volume_ml: 250, aliases: ["маленький", "250", "малый"] }
+  M: { volume_ml: 350, aliases: ["средний", "350", "стандартный"] }
+  L: { volume_ml: 500, aliases: ["большой", "500", "пол-литра", "поллитра"] }
+
+# ---------- Позиции ----------
+categories:
+
+  - id: coffee
+    title: "Кофе"
+    items:
+      - id: espresso
+        name: "Эспрессо"
+        aliases: ["эспрессо", "экспрессо"]
+        prices: { single: 140, double: 190 }   # 30 / 60 мл
+        modifiers: [sugar]
+      - id: americano
+        name: "Американо"
+        aliases: ["американо", "американа", "чёрный кофе"]
+        prices: { S: 180, M: 210, L: 250 }
+        modifiers: [milk, syrup, extra_shot, sugar]
+      - id: cappuccino
+        name: "Капучино"
+        aliases: ["капучино", "капуч", "капучинка"]
+        prices: { S: 220, M: 260, L: 310 }
+        modifiers: [milk, syrup, extra_shot, sugar]
+      - id: latte
+        name: "Латте"
+        aliases: ["латте", "лате"]
+        prices: { S: 230, M: 270, L: 320 }
+        modifiers: [milk, syrup, extra_shot, sugar]
+      - id: flat_white
+        name: "Флэт уайт"
+        aliases: ["флэт уайт", "флет вайт", "флэтик"]
+        prices: { M: 280 }
+        modifiers: [milk, extra_shot, sugar]
+      - id: raf
+        name: "Раф"
+        aliases: ["раф", "раф кофе"]
+        prices: { S: 260, M: 300, L: 350 }
+        modifiers: [syrup, sugar]
+        note: "Готовится на сливках, по умолчанию ванильный"
+      - id: mocha
+        name: "Мокко"
+        aliases: ["мокко", "мокка", "кофе с шоколадом"]
+        prices: { S: 250, M: 290, L: 340 }
+        modifiers: [milk, syrup, extra_shot]
+
+  - id: not_coffee
+    title: "Не кофе"
+    items:
+      - id: cocoa
+        name: "Какао"
+        aliases: ["какао"]
+        prices: { S: 210, M: 250, L: 290 }
+        modifiers: [milk, syrup]
+      - id: matcha_latte
+        name: "Матча латте"
+        aliases: ["матча", "матча латте", "зелёный латте"]
+        prices: { S: 260, M: 300, L: 350 }
+        modifiers: [milk, syrup]
+      - id: tea
+        name: "Чай листовой"
+        aliases: ["чай"]
+        variants: ["Чёрный", "Зелёный", "Травяной"]
+        prices: { M: 180, L: 220 }
+        modifiers: [sugar]
+
+  - id: cold
+    title: "Холодные напитки"
+    items:
+      - id: iced_latte
+        name: "Айс латте"
+        aliases: ["айс латте", "холодный латте"]
+        prices: { M: 290, L: 340 }
+        modifiers: [milk, syrup, extra_shot]
+      - id: espresso_tonic
+        name: "Эспрессо-тоник"
+        aliases: ["эспрессо тоник", "бамбл"]
+        prices: { M: 290 }
+      - id: lemonade
+        name: "Лимонад домашний"
+        aliases: ["лимонад"]
+        variants: ["Цитрус", "Ягодный", "Манго-маракуйя"]
+        prices: { M: 250, L: 290 }
+
+  - id: desserts
+    title: "Десерты"
+    items:
+      - id: medovik
+        name: "Медовик"
+        aliases: ["медовик", "медовый торт"]
+        price: 250
+      - id: cheesecake
+        name: "Чизкейк Нью-Йорк"
+        aliases: ["чизкейк"]
+        price: 290
+      - id: napoleon
+        name: "Наполеон"
+        aliases: ["наполеон"]
+        price: 260
+      - id: croissant
+        name: "Круассан"
+        aliases: ["круассан"]
+        variants: ["Классический", "Миндальный", "Шоколадный"]
+        price_by_variant: { "Классический": 150, "Миндальный": 210, "Шоколадный": 190 }
+      - id: cookie
+        name: "Печенье с шоколадом"
+        aliases: ["печенье", "печенька", "кукис"]
+        price: 120
+
+  - id: food
+    title: "Еда"
+    items:
+      - id: sandwich_chicken
+        name: "Сэндвич с курицей"
+        aliases: ["сэндвич с курицей", "сендвич с курицей"]
+        price: 340
+      - id: sandwich_salmon
+        name: "Круассан с лососем"
+        aliases: ["круассан с лососем", "с рыбой"]
+        price: 420
+      - id: syrniki
+        name: "Сырники со сметаной"
+        aliases: ["сырники"]
+        price: 330
+        available_until: "12:00"   # завтраки
+
+# ---------- Ингредиенты ----------
+# Остатки хранятся в базе (inventory.db), здесь только справочник.
+# min_qty — порог «заканчивается»: ниже него владелец получает предупреждение.
+# Единицы: g — граммы, ml — миллилитры, pcs — штуки.
+ingredients:
+  coffee_beans:         { name: "Кофе в зёрнах",         unit: g,   min_qty: 500 }
+  milk_cow:             { name: "Молоко обычное",        unit: ml,  min_qty: 2000 }
+  milk_lactose_free:    { name: "Молоко безлактозное",   unit: ml,  min_qty: 1000 }
+  milk_oat:             { name: "Молоко овсяное",        unit: ml,  min_qty: 1000 }
+  milk_almond:          { name: "Молоко миндальное",     unit: ml,  min_qty: 1000 }
+  milk_coconut:         { name: "Молоко кокосовое",      unit: ml,  min_qty: 1000 }
+  cream:                { name: "Сливки 10%",            unit: ml,  min_qty: 1000 }
+  syrup_vanilla:        { name: "Сироп ванильный",       unit: ml,  min_qty: 200 }
+  syrup_caramel:        { name: "Сироп карамельный",     unit: ml,  min_qty: 200 }
+  syrup_salted_caramel: { name: "Сироп солёная карамель", unit: ml, min_qty: 200 }
+  syrup_hazelnut:       { name: "Сироп лесной орех",     unit: ml,  min_qty: 200 }
+  syrup_coconut:        { name: "Сироп кокосовый",       unit: ml,  min_qty: 200 }
+  chocolate_sauce:      { name: "Шоколадный соус",       unit: ml,  min_qty: 300 }
+  cocoa_powder:         { name: "Какао-порошок",         unit: g,   min_qty: 200 }
+  matcha:               { name: "Матча",                 unit: g,   min_qty: 50 }
+  tea_black:            { name: "Чай чёрный",            unit: g,   min_qty: 50 }
+  tea_green:            { name: "Чай зелёный",           unit: g,   min_qty: 50 }
+  tea_herbal:           { name: "Чай травяной",          unit: g,   min_qty: 50 }
+  tonic:                { name: "Тоник",                 unit: ml,  min_qty: 1000 }
+  ice:                  { name: "Лёд",                   unit: g,   min_qty: 2000 }
+  lemonade_citrus:      { name: "Основа лимонада цитрус", unit: ml, min_qty: 500 }
+  lemonade_berry:       { name: "Основа лимонада ягодный", unit: ml, min_qty: 500 }
+  lemonade_mango:       { name: "Основа лимонада манго-маракуйя", unit: ml, min_qty: 500 }
+  sparkling_water:      { name: "Вода газированная",     unit: ml,  min_qty: 2000 }
+  medovik:              { name: "Медовик (порция)",      unit: pcs, min_qty: 3 }
+  cheesecake:           { name: "Чизкейк (порция)",      unit: pcs, min_qty: 3 }
+  napoleon:             { name: "Наполеон (порция)",     unit: pcs, min_qty: 3 }
+  croissant_classic:    { name: "Круассан классический", unit: pcs, min_qty: 3 }
+  croissant_almond:     { name: "Круассан миндальный",   unit: pcs, min_qty: 3 }
+  croissant_chocolate:  { name: "Круассан шоколадный",   unit: pcs, min_qty: 3 }
+  cookie:               { name: "Печенье с шоколадом",   unit: pcs, min_qty: 5 }
+  sandwich_chicken:     { name: "Сэндвич с курицей",     unit: pcs, min_qty: 2 }
+  croissant_salmon:     { name: "Круассан с лососем",    unit: pcs, min_qty: 2 }
+  syrniki:              { name: "Сырники (порция)",      unit: pcs, min_qty: 2 }
+  sour_cream:           { name: "Сметана",               unit: g,   min_qty: 200 }
+  cup_S:                { name: "Стакан 250 мл",         unit: pcs, min_qty: 30 }
+  cup_M:                { name: "Стакан 350 мл",         unit: pcs, min_qty: 30 }
+  cup_L:                { name: "Стакан 500 мл",         unit: pcs, min_qty: 30 }
+  cup_espresso:         { name: "Стакан для эспрессо",   unit: pcs, min_qty: 20 }
+
+# ---------- Рецепты (техкарты) ----------
+# Расход на одну позицию = base + sizes[размер] + variants[вариант].
+# Заглушка "milk" заменяется ингредиентом выбранного молока (см. modifiers.milk.slot).
+# В variants число добавляет ингредиент, строка заменяет заглушку (tea: tea_black).
+# Если какого-то ингредиента не хватает, позицию в этом размере/с этим модификатором сделать нельзя.
+recipes:
+  espresso:
+    base:  { cup_espresso: 1 }
+    sizes: { single: { coffee_beans: 9 }, double: { coffee_beans: 18 } }
+  americano:
+    sizes:
+      S: { coffee_beans: 9,  cup_S: 1 }
+      M: { coffee_beans: 18, cup_M: 1 }
+      L: { coffee_beans: 18, cup_L: 1 }
+  cappuccino:
+    sizes:
+      S: { coffee_beans: 9,  milk: 150, cup_S: 1 }
+      M: { coffee_beans: 18, milk: 200, cup_M: 1 }
+      L: { coffee_beans: 18, milk: 300, cup_L: 1 }
+  latte:
+    sizes:
+      S: { coffee_beans: 9,  milk: 180, cup_S: 1 }
+      M: { coffee_beans: 18, milk: 250, cup_M: 1 }
+      L: { coffee_beans: 18, milk: 380, cup_L: 1 }
+  flat_white:
+    sizes:
+      M: { coffee_beans: 18, milk: 150, cup_M: 1 }
+  raf:
+    sizes:
+      S: { coffee_beans: 9,  cream: 180, syrup_vanilla: 10, cup_S: 1 }
+      M: { coffee_beans: 18, cream: 250, syrup_vanilla: 15, cup_M: 1 }
+      L: { coffee_beans: 18, cream: 380, syrup_vanilla: 20, cup_L: 1 }
+  mocha:
+    sizes:
+      S: { coffee_beans: 9,  milk: 150, chocolate_sauce: 20, cup_S: 1 }
+      M: { coffee_beans: 18, milk: 220, chocolate_sauce: 30, cup_M: 1 }
+      L: { coffee_beans: 18, milk: 330, chocolate_sauce: 40, cup_L: 1 }
+  cocoa:
+    sizes:
+      S: { cocoa_powder: 15, milk: 220, cup_S: 1 }
+      M: { cocoa_powder: 20, milk: 320, cup_M: 1 }
+      L: { cocoa_powder: 30, milk: 460, cup_L: 1 }
+  matcha_latte:
+    sizes:
+      S: { matcha: 2, milk: 220, cup_S: 1 }
+      M: { matcha: 3, milk: 320, cup_M: 1 }
+      L: { matcha: 4, milk: 460, cup_L: 1 }
+  tea:
+    sizes:
+      M: { tea: 4, cup_M: 1 }
+      L: { tea: 6, cup_L: 1 }
+    variants:
+      "Чёрный":   { tea: tea_black }
+      "Зелёный":  { tea: tea_green }
+      "Травяной": { tea: tea_herbal }
+  iced_latte:
+    sizes:
+      M: { coffee_beans: 18, milk: 200, ice: 120, cup_M: 1 }
+      L: { coffee_beans: 18, milk: 300, ice: 160, cup_L: 1 }
+  espresso_tonic:
+    sizes:
+      M: { coffee_beans: 18, tonic: 200, ice: 120, cup_M: 1 }
+  lemonade:
+    sizes:
+      M: { lemonade_base: 60, sparkling_water: 200, ice: 100, cup_M: 1 }
+      L: { lemonade_base: 80, sparkling_water: 300, ice: 140, cup_L: 1 }
+    variants:
+      "Цитрус":         { lemonade_base: lemonade_citrus }
+      "Ягодный":        { lemonade_base: lemonade_berry }
+      "Манго-маракуйя": { lemonade_base: lemonade_mango }
+  medovik:          { base: { medovik: 1 } }
+  cheesecake:       { base: { cheesecake: 1 } }
+  napoleon:         { base: { napoleon: 1 } }
+  croissant:
+    variants:
+      "Классический": { croissant_classic: 1 }
+      "Миндальный":   { croissant_almond: 1 }
+      "Шоколадный":   { croissant_chocolate: 1 }
+  cookie:           { base: { cookie: 1 } }
+  sandwich_chicken: { base: { sandwich_chicken: 1 } }
+  sandwich_salmon:  { base: { croissant_salmon: 1 } }
+  syrniki:          { base: { syrniki: 1, sour_cream: 40 } }
+
+# ---------- Допродажа ----------
+upsell:
+  max_suggestions_per_order: 1   # не надоедать клиенту
+  rules:
+    - if_has_category: coffee
+      if_missing_category: desserts
+      suggest: [croissant, cookie]
+      phrase: "К кофе отлично подойдёт свежий круассан. Добавить?"
+    - if_has_category: desserts
+      if_missing_category: [coffee, not_coffee]
+      suggest: [cappuccino, americano]
+      phrase: "К {item} часто берут капучино. Добавить?"
+    - if_size: S
+      suggest_size_up: true
+      phrase: "Средний всего на 40 ₽ дороже. Взять средний?"
+    - time_before: "12:00"
+      suggest: [syrniki]
+      phrase: "Сейчас время завтраков: сырники со сметаной. Хотите?"
+
+# ---------- Комбо ----------
+combos:
+  - id: morning
+    name: "Утреннее комбо"
+    items: [americano_M_or_cappuccino_M, croissant_classic]
+    price: 330          # вместо 410
+    available_until: "12:00"
+
+# ---------- Политика возвратов ----------
+refund_policy:
+  auto_refund:
+    - reason: out_of_stock          # позиции нет после оплаты
+      action: partial_refund         # вернуть только её стоимость
+    - reason: order_not_started     # заказ ещё не начали готовить
+      action: full_refund
+  needs_owner_approval:
+    - reason: order_already_made    # уже приготовлен, клиент передумал
+    - reason: amount_over
+      threshold: 1000               # любой возврат дороже 1000 ₽
+  owner_contact: "telegram"         # куда агент шлёт запрос на подтверждение

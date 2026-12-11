@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заказ</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <p class="item-head"><a href="/">← Меню</a><a href="/barista" class="small">Экран бариста →</a></p>
+  <h1 id="title">Заказ</h1>
+  <div class="status" id="status">Загрузка…</div>
+  <div id="extra"></div>
+  <ul id="items"></ul>
+  <p id="total"></p>
+</main>
+<script src="/static/common.js"></script>
+<script>
+const orderId = location.pathname.split("/").pop();
+let timer = null;
+
+async function load() {
+  let o;
+  try {
+    o = await api(`/api/orders/${orderId}`);
+  } catch (e) {
+    document.getElementById("status").textContent = e.message;
+    return;
+  }
+  document.getElementById("title").textContent = `Заказ ${o.id}`;
+  const status = document.getElementById("status");
+  status.textContent = STATUS[o.status] || o.status;
+  const bad = ["cancelled", "refund_needed", "refunded"].includes(o.status);
+  status.className = "status " + (bad ? "warn" : o.status === "awaiting_payment" ? "" : "ok");
+  document.getElementById("items").replaceChildren(...o.cart.map((c) => {
+    const all = c.refunded_qty >= c.line.qty;
+    return el("li", { style: all ? "text-decoration:line-through" : "" },
+      `${c.description} — ${rub(c.price)}`,
+      c.refunded_qty ? el("span", { class: "muted small" }, all ? " · отменено" : ` · отменено ${c.refunded_qty} шт.`) : null);
+  }));
+  document.getElementById("total").textContent = `Итого: ${rub(o.total)}` +
+    (o.refunded_amount ? ` · возвращено ${rub(o.refunded_amount)} на карту` : "");
+
+  const extra = document.getElementById("extra");
+  if (o.status === "awaiting_payment") {
+    const left = Math.max(0, Math.round(o.expires_at - o.now));
+    extra.replaceChildren(
+      el("p", {}, el("a", { href: o.payment_url }, el("button", { class: "primary" }, "Перейти к оплате"))),
+      el("p", { class: "muted small" }, `Счёт отменится через ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`));
+  } else if (o.status === "cancelled") {
+    extra.replaceChildren(el("p", { class: "muted" }, o.cancel_reason || ""));
+  } else {
+    extra.replaceChildren(o.note ? el("p", { class: "muted small" }, o.note) : "");
+  }
+  // отменённый по таймауту заказ продолжаем опрашивать: клиент может оплатить его позже
+  if (o.status === "ready" || o.status === "refunded") clearInterval(timer);
+}
+
+load();
+timer = setInterval(load, 2000);
+</script>
+</body>
+</html>

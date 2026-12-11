@@ -1,0 +1,42 @@
+# Начальные остатки для демо (python -m cafe.cli seed).
+# Подобраны под сложный кейс: овсяного молока хватает на маленький латте, но не на большой,
+# медовика осталось 2 порции, наполеон закончился.
+coffee_beans: 2000
+milk_cow: 10000
+milk_lactose_free: 2000
+milk_oat: 300
+milk_almond: 2000
+milk_coconut: 1000
+cream: 2000
+syrup_vanilla: 700
+syrup_caramel: 700
+syrup_salted_caramel: 150
+syrup_hazelnut: 700
+syrup_coconut: 500
+chocolate_sauce: 800
+cocoa_powder: 500
+matcha: 150
+tea_black: 300
+tea_green: 300
+tea_herbal: 200
+tonic: 3000
+ice: 8000
+lemonade_citrus: 1000
+lemonade_berry: 1000
+lemonade_mango: 0
+sparkling_water: 6000
+medovik: 2
+cheesecake: 6
+napoleon: 0
+croissant_classic: 10
+croissant_almond: 5
+croissant_chocolate: 6
+cookie: 15
+sandwich_chicken: 4
+croissant_salmon: 3
+syrniki: 5
+sour_cream: 400
+cup_S: 100
+cup_M: 100
+cup_L: 100
+cup_espresso: 50

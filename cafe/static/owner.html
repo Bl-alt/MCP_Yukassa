@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Помощник владельца</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .chat { border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-height: 320px; max-height: 60vh; overflow-y: auto; }
+  .msg { margin: 8px 0; max-width: 88%; }
+  .msg .bubble { display: inline-block; padding: 8px 12px; border-radius: 12px; background: var(--soft); white-space: pre-wrap; }
+  .msg.me { margin-left: auto; text-align: right; }
+  .msg.me .bubble { background: var(--accent); color: var(--bg); }
+  .msg.error .bubble { color: var(--warn); }
+  .msg .ai { font-size: 12px; color: var(--muted); margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
+  .msg .ai.err { color: var(--warn); }
+  .ask { display: flex; gap: 8px; margin-top: 12px; }
+  .ask input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+  .chips button { font-size: 13px; border-radius: 999px; padding: 4px 12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="item-head">
+    <h1>Помощник владельца</h1>
+    <span class="small" style="align-self:center"><a href="/barista">Экран бариста</a> · <a href="/kiosk">Киоск</a></span>
+  </div>
+  <p class="muted small" id="hint">Спросите о выручке, платежах, возвратах, продажах или складе. Данные о деньгах ИИ берёт через MCP ЮKassa — сам решает, какой инструмент вызвать.</p>
+  <div class="chat" id="chat" aria-live="polite"></div>
+  <form class="ask" id="form">
+    <input type="text" id="text" placeholder="Например: сколько заработали сегодня?" autocomplete="off">
+    <button type="submit" class="primary" id="send">Спросить</button>
+  </form>
+  <div class="chips" id="chips"></div>
+  <p class="muted small"><button class="link" id="restart">Новый разговор</button> <span id="model"></span></p>
+</main>
+<script src="/static/common.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const EXAMPLES = [
+  "Сколько заработали сегодня?",
+  "Какой средний чек за сегодня?",
+  "Были ли сегодня возвраты?",
+  "Покажи последние 5 оплаченных платежей",
+  "Есть неоплаченные платежи за сегодня?",
+  "Что продаётся лучше всего?",
+  "Сверь платежи с заказами за сегодня",
+  "Что заканчивается на складе?",
+];
+let sessionId = null;
+let busy = false;
+
+function addMsg(kind, text, steps) {
+  const node = el("div", { class: `msg ${kind}` }, el("span", { class: "bubble" }, text));
+  for (const st of steps || []) {
+    node.append(el("div", { class: "ai" + (st.error ? " err" : "") },
+      `ИИ → ${st.tool}(${JSON.stringify(st.args)})` + (st.via ? ` → ${st.via}` : "") + (st.error ? ` ✗ ${st.error}` : "")));
+  }
+  $("chat").append(node);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return node;
+}
+
+async function ask(text) {
+  text = (text || "").trim();
+  if (!text || busy) return;
+  busy = true;
+  $("send").disabled = true;
+  addMsg("me", text);
+  const thinking = addMsg("assistant", "…");
+  try {
+    const data = await api("/api/owner/message", { session_id: sessionId, text });
+    sessionId = data.session_id;
+    thinking.remove();
+    addMsg("assistant", data.reply, data.steps);
+    $("model").textContent = `· Модель: ${data.model}`;
+  } catch (e) {
+    thinking.remove();
+    addMsg("error", e.status === 503 ? "Модель не отвечает. Запущена ли Ollama?" : e.message);
+  }
+  busy = false;
+  $("send").disabled = false;
+}
+
+async function restart() {
+  const old = sessionId;
+  sessionId = null;
+  $("chat").replaceChildren();
+  try {
+    const r = await api("/api/owner/reset", { session_id: old });
+    addMsg("assistant", r.mcp
+      ? "Здравствуйте! Что хотите узнать о делах кофейни?"
+      : "Здравствуйте! MCP ЮKassa не подключён (нет YOOKASSA_MCP_TOKEN), поэтому про деньги отвечу не смогу — только про продажи и склад.");
+  } catch (e) {
+    addMsg("error", e.message);
+  }
+}
+
+$("form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const text = $("text").value;
+  $("text").value = "";
+  ask(text);
+});
+$("restart").addEventListener("click", restart);
+$("chips").replaceChildren(...EXAMPLES.map((q) => el("button", { type: "button", onclick: () => ask(q) }, q)));
+restart();
+</script>
+</body>
+</html>

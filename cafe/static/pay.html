@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тестовая оплата</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <h1>Тестовая оплата</h1>
+  <p class="muted small">Заглушка вместо ЮKassa: деньги не списываются. Подключите тестовый магазин в .env, чтобы платить тестовой картой.</p>
+  <ul id="items"></ul>
+  <p id="total"></p>
+  <p>
+    <button class="primary" id="pay">Оплатить</button>
+    <button id="cancel">Отменить</button>
+  </p>
+  <div class="error" id="error"></div>
+</main>
+<script src="/static/common.js"></script>
+<script>
+const orderId = location.pathname.split("/").pop();
+
+async function load() {
+  const o = await api(`/api/orders/${orderId}`);
+  document.getElementById("items").replaceChildren(
+    ...o.cart.map((c) => el("li", {}, `${c.description} — ${rub(c.price)}`)));
+  document.getElementById("total").textContent = `К оплате: ${rub(o.total)}`;
+  if (o.status !== "awaiting_payment") location.href = `/order/${orderId}`;
+}
+
+async function finish(action) {
+  try {
+    await api(`/api/fake-pay/${orderId}`, { action });
+    location.href = `/order/${orderId}`;
+  } catch (e) {
+    document.getElementById("error").textContent = e.message;
+  }
+}
+
+document.getElementById("pay").addEventListener("click", () => finish("pay"));
+document.getElementById("cancel").addEventListener("click", () => finish("cancel"));
+load().catch((e) => { document.getElementById("error").textContent = e.message; });
+</script>
+</body>
+</html>
